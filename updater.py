@@ -40,6 +40,7 @@ import urllib.request
 HOME = os.path.expanduser("~")
 SPOTIFY_APP = "/Applications/Spotify.app"
 INFO_PLIST = SPOTIFY_APP + "/Contents/Info.plist"
+PREFS = HOME + "/Library/Application Support/Spotify/prefs"
 APPS_DIR = SPOTIFY_APP + "/Contents/Resources/Apps"
 SPICETIFY_DIR = HOME + "/.spicetify"
 SPICETIFY = SPICETIFY_DIR + "/spicetify"
@@ -55,6 +56,7 @@ SETTLE_SECONDS = 15    # give Spotify's own installer time to finish swapping th
 BUSY_UPTIME = 180      # Spotify open longer than this means you may be listening: don't yank it
 READY_TIMEOUT = 90     # how long Spotify gets to show a working, spiced UI (the first launch
                        # after patching can be slow; a false failure means a needless rollback)
+RECORD_TIMEOUT = 60    # how long a fresh Spotify gets to write its new version into prefs
 
 
 def log(msg):
@@ -108,6 +110,67 @@ def record(state, result, spotify, spicetify=None, detail=None):
 def spotify_version():
     with open(INFO_PLIST, "rb") as f:
         return plistlib.load(f)["CFBundleShortVersionString"]
+
+
+def launched_version():
+    """The version Spicetify goes by: app.last-launched-version in Spotify's prefs."""
+    try:
+        with open(PREFS, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("app.last-launched-version="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def recorded(spotify):
+    """True when prefs names this Spotify (prefs adds a build hash: 1.3.11.2657.gab535a3f4acc)."""
+    v = launched_version()
+    return bool(v) and (v == spotify or v.startswith(spotify + "."))
+
+
+def wait_recorded(spotify, timeout):
+    """Block until prefs names this Spotify. Kernel file events (kqueue), not a polling loop.
+    Both the file and its folder are watched, since prefs may be replaced rather than edited."""
+    deadline = time.time() + timeout
+    kq, fds = select.kqueue(), []
+    try:
+        while True:
+            for fd in fds:
+                os.close(fd)
+            fds = [os.open(p, os.O_RDONLY) for p in (os.path.dirname(PREFS), PREFS) if os.path.exists(p)]
+            events = [select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                                    flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                    fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND
+                                    | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME) for fd in fds]
+            kq.control(events, 0, 0)
+            if recorded(spotify):  # checked after watching, so a write in between isn't missed
+                return True
+            left = deadline - time.time()
+            if left <= 0 or not kq.control(None, 1, left):
+                return recorded(spotify)
+    finally:
+        for fd in fds:
+            os.close(fd)
+        kq.close()
+
+
+def record_launch(spotify):
+    """Spicetify labels its backup, and picks which patches to use, by the version in prefs.
+    Spotify only writes that once the new version has run, and right after an update it often
+    hasn't. A backup labelled with the old version makes every later apply, refresh and restore
+    refuse ("Spotify version and backup version are mismatched"), so a rollback couldn't undo
+    Spicetify. Opening Spotify once, hidden, makes it record the version (about 2 s)."""
+    if recorded(spotify):
+        return True
+    log("Spotify's prefs still say %s; opening Spotify %s once so it records its version"
+        % (launched_version(), spotify))
+    launch_spotify(hidden=True)
+    try:
+        return wait_recorded(spotify, RECORD_TIMEOUT)
+    finally:
+        quit_spotify()
 
 
 def apps_status():
@@ -529,6 +592,10 @@ def apply_flow(state, manual):
                                             False: "newer than Spicetify's tested list (%s to %s)"
                                                    % (rel and rel["min"], rel and rel["max"]),
                                             None: "of unknown support"}[tested]))
+
+        if not record_launch(spotify):
+            return rollback(state, spotify, cli, tested, relaunch,
+                            "Spotify didn't record its new version (prefs still say %s)" % launched_version())
 
         steps = ["backup", "apply"] if apps_status() == "stock" else ["restore", "backup", "apply"]
         code, out = spicetify(*(steps + ["-n"]))
