@@ -389,11 +389,13 @@ function Invoke-PageScript([string]$WsUrl, [string]$Expression, [datetime]$Deadl
     $cts = New-Object Threading.CancellationTokenSource ([TimeSpan]::FromSeconds($seconds))
     $ws = New-Object Net.WebSockets.ClientWebSocket
     try {
-        $ws.ConnectAsync([Uri]$WsUrl, $cts.Token).GetAwaiter().GetResult()
+        # $null = : these Tasks are really Task<VoidTaskResult>, so GetResult() returns an
+        # empty struct that would otherwise end up in this function's output.
+        $null = $ws.ConnectAsync([Uri]$WsUrl, $cts.Token).GetAwaiter().GetResult()
         $request = @{ id = 1; method = 'Runtime.evaluate'
             params = @{ expression = $Expression; awaitPromise = $true; returnByValue = $true } } | ConvertTo-Json -Depth 5 -Compress
         $bytes = [Text.Encoding]::UTF8.GetBytes($request)
-        $ws.SendAsync([ArraySegment[byte]]::new($bytes), [Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
+        $null = $ws.SendAsync([ArraySegment[byte]]::new($bytes), [Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
         $buffer = New-Object byte[] 65536
         while ($true) {
             $message = New-Object IO.MemoryStream
