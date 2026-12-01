@@ -98,6 +98,7 @@ jobs:
             'ran spicetify backup apply'               = $log -match '\$ spicetify backup apply -n'
             'backup apply succeeded'                   = $log -match 'Health check:'   # it only runs after a clean backup apply
             'health check reached the debug port'      = ($log -match 'Last seen: targets') -or ($log -match 'Health check: \{"ok"')
+            'Spotify.exe change made the watcher run' = $log -match 'Still waiting for a Spicetify newer than'
             'finished with a result'                   = $state.last.result -in 'applied', 'rolled-back'
             'a rollback left Spotify stock'            = ($state.last.result -ne 'rolled-back') -or ($state.app_files -eq 'stock')
             'DevTools evaluate works on Spotify'      = ($devtools.value -isnot [array]) -and ($devtools.value.sum -eq 2)

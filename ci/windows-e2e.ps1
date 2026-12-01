@@ -101,6 +101,12 @@ try {
     Wait-Until { (Test-Path $state) -and ((Get-Content -Raw $state) -match '"result"') } 900 'the watcher''s run to finish'
     Start-Sleep -Seconds 5
 
+    Write-Output '== Spotify.exe changes, as in an update: the watcher should run the updater again'
+    (Get-Item $SpotifyExe).LastWriteTime = Get-Date
+    $log = Join-Path $Support 'updater.log'
+    Wait-Until { (Get-Content -Raw $log) -match 'Still waiting for a Spicetify newer than|Spicetify is already applied|is out; trying again' } 180 'a second run after Spotify.exe changed'
+    Start-Sleep -Seconds 3
+
     Write-Output '== Commands'
     $updater = Join-Path $Support 'updater.ps1'
     Invoke-Script 'status' @($updater, 'status')
