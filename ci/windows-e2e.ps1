@@ -31,6 +31,22 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$What) {
     }
 }
 
+function Invoke-Script([string]$Name, [string[]]$Arguments) {
+    # Runs a script in Windows PowerShell with its output and errors saved, and
+    # shown here. Not Start-Process -Wait: in 5.1 that also waits for children,
+    # and install.ps1 leaves the watcher running.
+    $o = Join-Path $Out "$Name.out.txt"
+    $e = Join-Path $Out "$Name.err.txt"
+    $quoted = $Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+    $p = Start-Process -FilePath $PowerShell -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') + $quoted) `
+        -RedirectStandardOutput $o -RedirectStandardError $e -NoNewWindow -PassThru
+    $null = $p.Handle  # without this, ExitCode can come back empty
+    $p.WaitForExit()
+    Get-Content $o, $e | Write-Output
+    Write-Output "[$Name exit code $($p.ExitCode)]"
+    $script:LastCode = $p.ExitCode
+}
+
 function Save-Json([string]$Name, $Value) {
     [IO.File]::WriteAllText((Join-Path $Out $Name), ($Value | ConvertTo-Json -Depth 6))
 }
@@ -73,8 +89,8 @@ try {
     Select-String -Path $Prefs -Pattern 'last-launched-version' | ForEach-Object { $_.Line }
 
     Write-Output '== Install the updater (its watcher runs the updater straight away)'
-    & $PowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'windows\install.ps1')
-    if ($LASTEXITCODE) { throw "install.ps1 failed ($LASTEXITCODE)" }
+    Invoke-Script 'install' @((Join-Path $Repo 'windows\install.ps1'))
+    if ($script:LastCode) { throw "install.ps1 failed ($($script:LastCode))" }
     Save-Json 'after-install.json' @{
         watcher = [bool](Get-Process -Name 'Spicetify Updater' -ErrorAction SilentlyContinue)
         run_key = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Spicetify Updater' -ErrorAction SilentlyContinue).'Spicetify Updater'
@@ -87,19 +103,18 @@ try {
 
     Write-Output '== Commands'
     $updater = Join-Path $Support 'updater.ps1'
-    $status = & $PowerShell -NoProfile -ExecutionPolicy Bypass -File $updater status | Out-String
-    [IO.File]::WriteAllText((Join-Path $Out 'status.json'), $status)
-    Write-Output $status
-    & $PowerShell -NoProfile -ExecutionPolicy Bypass -File $updater pause
+    Invoke-Script 'status' @($updater, 'status')
+    Copy-Item (Join-Path $Out 'status.out.txt') (Join-Path $Out 'status.json')
+    Invoke-Script 'pause' @($updater, 'pause')
     $pausedRun = Test-Path (Join-Path $Support 'paused')
-    & $PowerShell -NoProfile -ExecutionPolicy Bypass -File $updater resume
+    Invoke-Script 'resume' @($updater, 'resume')
     Save-Json 'commands.json' @{ paused_flag_written = $pausedRun; paused_flag_cleared = -not (Test-Path (Join-Path $Support 'paused')) }
     Save-Json 'spicetify.json' @{ version = ((& $spicetify -v) | Select-Object -Last 1); prefs = (Select-String -Path $Prefs -Pattern 'last-launched-version').Line }
 
     Copy-Item (Join-Path $Support 'updater.log') $Out
 
     Write-Output '== Uninstall'
-    & $PowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'windows\uninstall.ps1')
+    Invoke-Script 'uninstall' @((Join-Path $Repo 'windows\uninstall.ps1'))
     Save-Json 'after-uninstall.json' @{
         watcher = [bool](Get-Process -Name 'Spicetify Updater' -ErrorAction SilentlyContinue)
         run_key = [bool](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Spicetify Updater' -ErrorAction SilentlyContinue)
