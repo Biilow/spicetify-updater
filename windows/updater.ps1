@@ -15,6 +15,9 @@ Commands:
 Windows PowerShell 5.1, which comes with Windows 10 and 11. No modules.
 Kept to plain ASCII: PowerShell 5.1 reads BOM-less files as ANSI.
 #>
+# Its helpers change things (quit Spotify, write state) but are internal, not cmdlets.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+    Justification = 'internal helpers, not cmdlets')]
 param([string]$Command = 'run')
 
 Set-StrictMode -Version 2
@@ -102,7 +105,7 @@ function Get-AppsStatus {
     return 'invalid'
 }
 
-function Get-SpotifyProcesses {
+function Get-SpotifyProcess {
     @(Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object {
         try { $_.Path -and ($_.Path -eq $SpotifyExe) } catch { $false }
     })
@@ -110,7 +113,7 @@ function Get-SpotifyProcesses {
 
 function Get-SpotifyMain {
     # The process with the window, else the oldest (the others are its helpers).
-    $procs = Get-SpotifyProcesses
+    $procs = Get-SpotifyProcess
     if (-not $procs) { return $null }
     $windowed = @($procs | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
     if ($windowed) { return $windowed[0] }
@@ -126,7 +129,7 @@ function Stop-Spotify {
     # Ask the window to close; if there is no window (hidden, or in the tray) or it
     # doesn't close, end every Spotify process. WaitForExit is a kernel wait.
     if (-not ($main.CloseMainWindow() -and $main.WaitForExit(15000))) {
-        $left = Get-SpotifyProcesses
+        $left = Get-SpotifyProcess
         if ($left) {
             Write-Log 'Spotify ignored the quit; forcing it'
             $left | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -381,7 +384,7 @@ function Find-XpuiPage([int]$Port, [datetime]$Deadline) {
     return @($null, $seen)
 }
 
-function Invoke-DevTools([string]$WsUrl, [string]$Expression, [datetime]$Deadline) {
+function Invoke-PageScript([string]$WsUrl, [string]$Expression, [datetime]$Deadline) {
     $seconds = [Math]::Max(1, ($Deadline - (Get-Date)).TotalSeconds) + 5
     $cts = New-Object Threading.CancellationTokenSource ([TimeSpan]::FromSeconds($seconds))
     $ws = New-Object Net.WebSockets.ClientWebSocket
@@ -426,7 +429,7 @@ function Test-Health {
             if (-not $wsUrl) { break }
             $remainingMs = [int]([Math]::Max(1, ($deadline - (Get-Date)).TotalSeconds) * 1000)
             try {
-                $result = Invoke-DevTools $wsUrl ($ReadyJs.Replace('TIMEOUT_MS', [string]$remainingMs)) $deadline
+                $result = Invoke-PageScript $wsUrl ($ReadyJs.Replace('TIMEOUT_MS', [string]$remainingMs)) $deadline
             } catch {
                 Write-Log "  page not ready yet ($($_.Exception.Message)); checking again"
                 Start-Sleep -Seconds 1

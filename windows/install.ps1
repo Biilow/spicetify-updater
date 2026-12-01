@@ -23,7 +23,7 @@ $Name = 'Spicetify Updater'
 
 if (-not (Test-Path $SpotifyExe)) {
     $store = $null
-    try { $store = Get-AppxPackage -Name 'SpotifyAB.SpotifyMusic' -ErrorAction SilentlyContinue } catch { }
+    try { $store = Get-AppxPackage -Name 'SpotifyAB.SpotifyMusic' -ErrorAction SilentlyContinue } catch { $store = $null }  # no Appx module
     if ($store) {
         throw ("This is the Microsoft Store version of Spotify, which Spicetify Updater doesn't support " +
             '(Windows keeps its files read-only). Uninstall it and install Spotify from https://www.spotify.com/download')
@@ -52,6 +52,7 @@ Remove-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
 Add-Type -TypeDefinition $source -Language CSharp -OutputAssembly $built -OutputType WindowsApplication -IgnoreWarnings
 Move-Item -LiteralPath $built -Destination $Exe -Force
 
+if (-not (Test-Path $RunKey)) { $null = New-Item -Path $RunKey -Force }  # missing on some fresh profiles
 Set-ItemProperty -Path $RunKey -Name $Name -Value ('"' + $Exe + '"')
 Start-Process -FilePath $Exe
 
