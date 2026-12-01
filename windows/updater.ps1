@@ -630,6 +630,10 @@ function Show-Status {
 
 # ---------------------------------------------------------------- main
 
+# Dot-sourcing (`. .\updater.ps1`) only defines the functions above. CI uses that
+# to check the DevTools code against a real Spotify page.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 $null = New-Item -ItemType Directory -Force -Path $Support
 switch ($Command) {
     'status' { Show-Status; exit 0 }

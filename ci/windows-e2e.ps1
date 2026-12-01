@@ -111,6 +111,28 @@ try {
     Save-Json 'commands.json' @{ paused_flag_written = $pausedRun; paused_flag_cleared = -not (Test-Path (Join-Path $Support 'paused')) }
     Save-Json 'spicetify.json' @{ version = ((& $spicetify -v) | Select-Object -Last 1); prefs = (Select-String -Path $Prefs -Pattern 'last-launched-version').Line }
 
+    Write-Output '== DevTools code against a real Spotify page'
+    # Signed out, Spotify only shows its login page, so the health check above never
+    # got to evaluate anything. Run the same functions on that page directly.
+    . $updater  # defines the functions only
+    $port = Get-FreePort
+    Start-Spotify -Arguments "--remote-debugging-port=$port" -Hidden
+    $deadline = (Get-Date).AddSeconds(60)
+    $page = $null
+    Wait-Until {
+        try {
+            $script:page = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -UseBasicParsing -TimeoutSec 2 |
+                ForEach-Object { $_ } | Where-Object { $_.type -eq 'page' -and $_.webSocketDebuggerUrl } | Select-Object -First 1
+        } catch { $script:page = $null }
+        [bool]$script:page
+    } 60 'a Spotify page on the debug port'
+    $value = Invoke-PageScript $page.webSocketDebuggerUrl 'new Promise((r) => setTimeout(() => r({ sum: 1 + 1, href: location.href }), 200))' $deadline
+    $ready = Invoke-PageScript $page.webSocketDebuggerUrl ($ReadyJs.Replace('TIMEOUT_MS', '1000')) $deadline
+    Stop-Spotify
+    Save-Json 'devtools.json' @{ value = $value; ready = $ready }
+    Write-Output ($value | ConvertTo-Json -Compress)
+    Write-Output ($ready | ConvertTo-Json -Compress)
+
     Copy-Item (Join-Path $Support 'updater.log') $Out
 
     Write-Output '== Uninstall'

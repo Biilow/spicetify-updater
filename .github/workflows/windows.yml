@@ -85,6 +85,7 @@ jobs:
           $removed = Get-Content -Raw "$env:OUT\after-uninstall.json" | ConvertFrom-Json
           $commands = Get-Content -Raw "$env:OUT\commands.json" | ConvertFrom-Json
           $spicetify = Get-Content -Raw "$env:OUT\spicetify.json" | ConvertFrom-Json
+          $devtools = Get-Content -Raw "$env:OUT\devtools.json" | ConvertFrom-Json
           $checks = [ordered]@{
             'ran without admin rights'                 = $transcript -match 'administrator: False'
             'install set the Run key'                  = [bool]$installed.run_key
@@ -99,6 +100,8 @@ jobs:
             'health check reached the debug port'      = ($log -match 'Last seen: targets') -or ($log -match 'Health check: \{"ok"')
             'finished with a result'                   = $state.last.result -in 'applied', 'rolled-back'
             'a rollback left Spotify stock'            = ($state.last.result -ne 'rolled-back') -or ($state.app_files -eq 'stock')
+            'DevTools evaluate works on Spotify'      = $devtools.value.sum -eq 2
+            'the ready probe runs and reports'         = ($null -ne $devtools.ready.PSObject.Properties['ui']) -and ($null -ne $devtools.ready.PSObject.Properties['ok'])
             'pause and resume work'                    = $commands.paused_flag_written -and $commands.paused_flag_cleared
             'uninstall removed watcher, key, folder'   = -not ($removed.watcher -or $removed.run_key -or $removed.folder)
             'uninstall left Spotify and Spicetify'     = $removed.spotify_kept -and $removed.spicetify_kept
