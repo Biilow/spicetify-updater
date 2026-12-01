@@ -1,0 +1,114 @@
+name: Windows
+
+on:
+  push:
+    paths: ["windows/**", "ci/**", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["windows/**", "ci/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell   # Windows PowerShell 5.1, what users run
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse every script and check they are plain ASCII
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem windows, ci -Recurse -File) {
+            if ($f.Extension -eq '.ps1') {
+              $errors = $null
+              [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+              foreach ($e in $errors) { Write-Output "$($f.Name):$($e.Extent.StartLineNumber) $($e.Message)"; $bad++ }
+            }
+            if ([IO.File]::ReadAllBytes($f.FullName) -gt 127) { Write-Output "$($f.Name) has non-ASCII bytes"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+          Write-Output 'all scripts parse and are ASCII'
+
+      - name: PSScriptAnalyzer
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+            Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          }
+          $results = Invoke-ScriptAnalyzer -Path windows -Recurse -Severity Warning, Error
+          $results | Format-Table Severity, RuleName, ScriptName, Line, Message -AutoSize -Wrap | Out-String -Width 220
+          if ($results | Where-Object Severity -eq 'Error') { exit 1 }
+
+      - name: Compile the watcher with warnings as errors
+        run: |
+          Add-Type -TypeDefinition (Get-Content -Raw windows\Watcher.cs) -Language CSharp `
+            -OutputAssembly "$env:RUNNER_TEMP\watcher.exe" -OutputType WindowsApplication
+          Get-Item "$env:RUNNER_TEMP\watcher.exe" | Format-List Name, Length
+
+  end-to-end:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run as a standard user
+        run: |
+          # A copy in the profile, where the de-elevated process can read and write.
+          $root = Join-Path $env:USERPROFILE 'e2e'
+          $out = Join-Path $root 'out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          "OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Copy-Item windows, ci -Destination $root -Recurse -Force
+          runas /showtrustlevels
+          runas /trustlevel:0x20000 "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $root\ci\windows-e2e.ps1 -Repo $root -Out $out"
+          $deadline = (Get-Date).AddMinutes(30)
+          while (-not (Test-Path "$out\done") -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 10 }
+          Write-Output '----- transcript'
+          Get-Content "$out\transcript.txt" -ErrorAction SilentlyContinue
+          Write-Output '----- updater.log'
+          Get-Content "$out\updater.log" -ErrorAction SilentlyContinue
+          if (-not (Test-Path "$out\done")) { throw 'the end-to-end run never finished' }
+
+      - name: Check what the run proved
+        run: |
+          $log = Get-Content -Raw "$env:OUT\updater.log"
+          $transcript = Get-Content -Raw "$env:OUT\transcript.txt"
+          $state = Get-Content -Raw "$env:OUT\status.json" | ConvertFrom-Json
+          $installed = Get-Content -Raw "$env:OUT\after-install.json" | ConvertFrom-Json
+          $removed = Get-Content -Raw "$env:OUT\after-uninstall.json" | ConvertFrom-Json
+          $commands = Get-Content -Raw "$env:OUT\commands.json" | ConvertFrom-Json
+          $spicetify = Get-Content -Raw "$env:OUT\spicetify.json" | ConvertFrom-Json
+          $checks = [ordered]@{
+            'ran without admin rights'                 = $transcript -match 'administrator: False'
+            'install set the Run key'                  = [bool]$installed.run_key
+            'install built and started the watcher'    = $installed.watcher -and ($installed.files -contains 'Spicetify Updater.exe')
+            'the watcher ran the updater'              = $log -match 'Spotify \S+, app files stock, Spicetify'
+            'upgraded Spicetify, checksum-verified'    = $log -match 'Upgraded Spicetify 2\.46\.5 -> '
+            'read the tested Windows range'            = $log -match "Spotify \S+ is (on Spicetify's tested list|newer than Spicetify's tested list)"
+            'noticed prefs named an older Spotify'     = $log -match "prefs still say 1\.0\.0\.0\.gci"
+            'Spotify recorded its version again'       = ($spicetify.prefs -notmatch '1\.0\.0\.0\.gci') -and ($log -notmatch "didn't record its new version")
+            'ran spicetify backup apply'               = $log -match '\$ spicetify backup apply -n'
+            'backup apply succeeded'                   = $log -match 'Health check:'   # it only runs after a clean backup apply
+            'health check reached the debug port'      = ($log -match 'Last seen: targets') -or ($log -match 'Health check: \{"ok"')
+            'finished with a result'                   = $state.last.result -in 'applied', 'rolled-back'
+            'a rollback left Spotify stock'            = ($state.last.result -ne 'rolled-back') -or ($state.app_files -eq 'stock')
+            'pause and resume work'                    = $commands.paused_flag_written -and $commands.paused_flag_cleared
+            'uninstall removed watcher, key, folder'   = -not ($removed.watcher -or $removed.run_key -or $removed.folder)
+            'uninstall left Spotify and Spicetify'     = $removed.spotify_kept -and $removed.spicetify_kept
+          }
+          $checks.GetEnumerator() | ForEach-Object { '{0,-6} {1}' -f $(if ($_.Value) { 'PASS' } else { 'FAIL' }), $_.Key }
+          Write-Output "result: $($state.last.result); detail: $($state.last.detail); spicetify now $($spicetify.version)"
+          if ($checks.Values -contains $false) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-e2e
+          path: ${{ env.OUT }}
