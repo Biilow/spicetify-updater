@@ -1,9 +1,10 @@
 <#
 Spicetify Updater for Windows: puts Spicetify back after Spotify updates itself.
 
-"Spicetify Updater.exe" (built from Watcher.cs at install, started at sign-in)
-watches Spotify.exe and runs this script when Spotify updates, once at sign-in,
-and once a day. This script does the actual work.
+"Spicetify Updater.exe" (main.c, which carries this script inside it) sleeps until
+Spotify.exe changes, then runs this. It also runs it at sign-in if Spicetify isn't
+applied, and at noon while waiting for a new Spicetify. This script does the
+actual work.
 
 Commands:
   run         what the watcher calls: fixes things only if they need fixing
@@ -103,6 +104,17 @@ function Get-AppsStatus {
     if ($spa) { return 'stock' }
     if ($dirs) { return 'applied' }
     return 'invalid'
+}
+
+function Remove-PatchedApp {
+    # In a 'mixed' Apps folder Spotify's own new .spa files are all there, and only
+    # Spicetify's folders beside them are left over. Without those it's stock again.
+    foreach ($app in Get-ChildItem -LiteralPath $AppsDir -Directory -Force) {
+        if (Test-Path -LiteralPath ($app.FullName + '.spa')) {
+            Write-Log "Removing the old patched files in $($app.FullName)"
+            Remove-Item -LiteralPath $app.FullName -Recurse -Force
+        }
+    }
 }
 
 function Get-SpotifyProcess {
@@ -489,7 +501,8 @@ function Send-Notification([string]$Title, [string]$Body) {
 function Invoke-Rollback($State, [string]$Spotify, $Cli, $Tested, [bool]$Relaunch, [string]$Reason) {
     Write-Log "Rolling back: $Reason"
     Stop-Spotify
-    if ((Get-AppsStatus) -ne 'stock') { $null = Invoke-Spicetify @('restore', '-n') }
+    if ((Get-AppsStatus) -eq 'applied') { $null = Invoke-Spicetify @('restore', '-n') }
+    if ((Get-AppsStatus) -eq 'mixed') { Remove-PatchedApp }
     if ((Get-AppsStatus) -ne 'stock') {
         Save-Result $State 'broken' $Spotify $Cli $Reason
         Send-Notification 'Spotify needs reinstalling' ("Spicetify couldn't be undone cleanly. Download Spotify again from spotify.com/download. " +
@@ -535,7 +548,10 @@ function Invoke-Apply($State, [bool]$Manual) {
             return (Invoke-Rollback $State $spotify $cli $tested $relaunch "Spotify didn't record its new version (prefs still say $(Get-LaunchedVersion))")
         }
 
-        $steps = if ((Get-AppsStatus) -eq 'stock') { @('backup', 'apply') } else { @('restore', 'backup', 'apply') }
+        # A Spotify update leaves its new .spa files next to the old Spicetify folders
+        # ('mixed'). Those .spa files are what to back up. Restoring first would put the
+        # old Spotify's files back, and Spicetify refuses to (its backup is outdated).
+        $steps = if ((Get-AppsStatus) -eq 'applied') { @('restore', 'backup', 'apply') } else { @('backup', 'apply') }
         $run = Invoke-Spicetify ($steps + '-n')
         if ($run[0] -ne 0) {
             return (Invoke-Rollback $State $spotify $cli $tested $relaunch (Get-LastError $run[1]))

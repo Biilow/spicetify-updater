@@ -43,11 +43,24 @@ jobs:
           $results | Format-Table Severity, RuleName, ScriptName, Line, Message -AutoSize -Wrap | Out-String -Width 220
           if ($results | Where-Object Severity -eq 'Error') { exit 1 }
 
-      - name: Compile the watcher with warnings as errors
+      - &zig
+        name: Get Zig, the C compiler (checksum-verified)
         run: |
-          Add-Type -TypeDefinition (Get-Content -Raw windows\Watcher.cs) -Language CSharp `
-            -OutputAssembly "$env:RUNNER_TEMP\watcher.exe" -OutputType WindowsApplication
-          Get-Item "$env:RUNNER_TEMP\watcher.exe" | Format-List Name, Length
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = "$env:RUNNER_TEMP\zig.zip"
+          Invoke-WebRequest https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip -OutFile $zip -UseBasicParsing
+          if ((Get-FileHash $zip).Hash -ne 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e') { throw 'Zig checksum mismatch' }
+          Expand-Archive $zip $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\zig-x86_64-windows-0.17.1" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+      - &build
+        name: Build the exe with warnings as errors
+        run: .\windows\build.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spicetify Updater
+          path: dist/Spicetify Updater.exe
 
   end-to-end:
     runs-on: windows-latest
@@ -57,6 +70,8 @@ jobs:
         shell: powershell
     steps:
       - uses: actions/checkout@v4
+      - *zig
+      - *build
 
       - name: Run as a standard user
         run: |
@@ -65,7 +80,7 @@ jobs:
           $out = Join-Path $root 'out'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           "OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Copy-Item windows, ci -Destination $root -Recurse -Force
+          Copy-Item dist, ci -Destination $root -Recurse -Force
           runas /showtrustlevels
           runas /trustlevel:0x20000 "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $root\ci\windows-e2e.ps1 -Repo $root -Out $out"
           $deadline = (Get-Date).AddMinutes(30)
@@ -89,7 +104,8 @@ jobs:
           $checks = [ordered]@{
             'ran without admin rights'                 = $transcript -match 'administrator: False'
             'install set the Run key'                  = [bool]$installed.run_key
-            'install built and started the watcher'    = $installed.watcher -and ($installed.files -contains 'Spicetify Updater.exe')
+            'install listed it in Settings > Apps'     = [bool]$installed.listed
+            'install copied and started the watcher'   = $installed.watcher -and ($installed.files -contains 'Spicetify Updater.exe')
             'the watcher ran the updater'              = $log -match 'Spotify \S+, app files stock, Spicetify'
             'upgraded Spicetify, checksum-verified'    = $log -match 'Upgraded Spicetify 2\.46\.5 -> '
             'read the tested Windows range'            = $log -match "Spotify \S+ is (on Spicetify's tested list|newer than Spicetify's tested list)"
@@ -98,13 +114,15 @@ jobs:
             'ran spicetify backup apply'               = $log -match '\$ spicetify backup apply -n'
             'backup apply succeeded'                   = $log -match 'Health check:'   # it only runs after a clean backup apply
             'health check reached the debug port'      = ($log -match 'Last seen: targets') -or ($log -match 'Health check: \{"ok"')
+            'post-update files: applied, not restored' = ($log -notmatch 'restore backup apply') -and ([regex]::Matches($log, 'Health check: ').Count -ge 2)
+            'post-update rollback left Spotify stock'  = $state.last.result -ne 'broken'
             'Spotify.exe change made the watcher run' = $log -match 'Still waiting for a Spicetify newer than'
             'finished with a result'                   = $state.last.result -in 'applied', 'rolled-back'
             'a rollback left Spotify stock'            = ($state.last.result -ne 'rolled-back') -or ($state.app_files -eq 'stock')
             'DevTools evaluate works on Spotify'      = ($devtools.value -isnot [array]) -and ($devtools.value.sum -eq 2)
             'the ready probe runs and reports'         = ($devtools.ready -isnot [array]) -and ($null -ne $devtools.ready.PSObject.Properties['ui']) -and ($null -ne $devtools.ready.PSObject.Properties['ok'])
             'pause and resume work'                    = $commands.paused_flag_written -and $commands.paused_flag_cleared
-            'uninstall removed watcher, key, folder'   = -not ($removed.watcher -or $removed.run_key -or $removed.folder)
+            'uninstall removed watcher, key, folder'   = -not ($removed.watcher -or $removed.run_key -or $removed.listed -or $removed.folder)
             'uninstall left Spotify and Spicetify'     = $removed.spotify_kept -and $removed.spicetify_kept
           }
           $checks.GetEnumerator() | ForEach-Object { '{0,-6} {1}' -f $(if ($_.Value) { 'PASS' } else { 'FAIL' }), $_.Key }

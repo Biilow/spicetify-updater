@@ -108,16 +108,15 @@ and Spicetify as they are.
 
 ## Windows (beta)
 
-The same job and the same safety net, rewritten in PowerShell.
+The same job and the same safety net, in one 50 KB exe. While nothing happens it
+sits at about 0.5 MB of memory and no CPU.
 
 Every change runs end to end on a GitHub Windows runner
 ([CI](https://github.com/Biilow/spicetify-updater/actions/workflows/windows.yml)),
-as a normal non-admin user. It installs, upgrades Spicetify (checksum-checked),
-makes Spotify record its version, runs `spicetify backup apply`, talks to
-Spotify over the debug port, rolls back cleanly, runs again when `Spotify.exe`
-changes, and uninstalls. What CI can't do is sign in to Spotify, so the health
-check passing on a signed-in Spotify hasn't been seen on a real PC yet. Treat
-it as a beta, and open an issue if anything looks off.
+as a normal non-admin user. CI can't sign in to Spotify, so the passing health
+check was tested by hand: Windows 10, signed in, on the files a real Spotify
+1.3.0 to 1.3.14 update left behind. Treat it as a beta, and open an issue if
+anything looks off.
 
 ### Requirements
 
@@ -128,25 +127,31 @@ it as a beta, and open an issue if anything looks off.
 - Spicetify installed the usual way, in `%LOCALAPPDATA%\spicetify`
   ([spicetify.app](https://spicetify.app/docs/getting-started)), and applied
   once by hand.
-- Nothing else. It uses Windows PowerShell 5.1 and the C# compiler that come
-  with Windows, and needs no admin rights.
+- 64-bit Windows, and no admin rights. It uses the Windows PowerShell 5.1 that
+  comes with Windows.
 
 ### Install
+
+Download `Spicetify Updater.exe` from
+[Releases](https://github.com/Biilow/spicetify-updater/releases) and double-click
+it. It copies itself into your AppData, starts, and starts again whenever you sign
+in. If Spicetify isn't applied yet, it applies it straight away.
+
+The exe isn't signed (certificates cost money), so Windows may say it protected
+your PC: More info > Run anyway. Or build it yourself with
+[Zig](https://ziglang.org/download), used only as a C compiler:
 
 ```powershell
 git clone https://github.com/Biilow/spicetify-updater.git
 cd spicetify-updater
-powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
+powershell -ExecutionPolicy Bypass -File .\windows\build.ps1   # makes dist\Spicetify Updater.exe
 ```
 
-No git? Download the ZIP from the green Code button, unzip it, and run the last
-line from inside the folder.
+**Update:** double-click a newer exe and pick Update.
+**Uninstall:** Settings > Apps, or double-click the exe and pick Uninstall. It
+leaves Spotify and Spicetify as they are.
 
-The installer copies `updater.ps1`, builds `Spicetify Updater.exe` (a small
-windowless watcher) from `windows\Watcher.cs`, adds it to the programs that
-start when you sign in, and starts it. That first start runs the updater
-straight away, so if Spicetify isn't applied yet it applies it. Re-run the
-installer after editing either file.
+For scripts: `--install` and `--uninstall`, with `--quiet` for no message boxes.
 
 ### How it differs from the Mac version
 
@@ -175,23 +180,26 @@ powershell -ExecutionPolicy Bypass -File $P apply-now   # re-apply now, quitting
 
 ### Triggers
 
+The exe sleeps until Windows wakes it. It starts PowerShell only when:
+
 - **Spotify.exe changes**: a Spotify update. A file system event, not a timer.
-- **Sign-in**: catches updates that landed while you were signed out.
-- **Daily at 12:00**: only does anything while waiting for Spicetify to
-  support a new Spotify. Otherwise it exits without touching the network.
+- **You sign in and Spicetify isn't applied**, or Spotify.exe changed since the
+  last run: an update landed while you were signed out.
+- **It's 12:00 and it's waiting for Spicetify to support a new Spotify.** The timer
+  doesn't exist otherwise.
 
 ### Files
 
 | Path | What |
 |---|---|
-| `%LOCALAPPDATA%\Spicetify Updater\Spicetify Updater.exe` | the watcher |
+| `%LOCALAPPDATA%\Spicetify Updater\Spicetify Updater.exe` | the app: installer, watcher and uninstaller |
 | `%LOCALAPPDATA%\Spicetify Updater\updater.ps1` | the updater |
 | `%LOCALAPPDATA%\Spicetify Updater\state.json`, `paused` | last result, pause flag |
 | `%LOCALAPPDATA%\Spicetify Updater\updater.log` | log, trimmed at 2 MB |
-| `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Spicetify Updater` | starts the watcher at sign-in |
+| `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Spicetify Updater` | starts it at sign-in |
+| `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Spicetify Updater` | its entry in Settings > Apps |
 
-`powershell -ExecutionPolicy Bypass -File .\windows\uninstall.ps1` removes all
-of the above, log included, and leaves Spotify and Spicetify as they are.
+Uninstalling removes all of the above, log included.
 
 Anything that can edit `updater.ps1` or `spicetify.exe` (both owned by your
 user) runs as you, as on the Mac. Nothing extra is granted, because Spotify
